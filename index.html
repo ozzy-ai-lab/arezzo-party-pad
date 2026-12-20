@@ -1,0 +1,143 @@
+<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Arezzo Party · Joypad</title>
+<style>
+*{box-sizing:border-box;user-select:none}body{margin:0;color:white;background:#101b34;font:bold 18px system-ui;text-align:center;overscroll-behavior:none}header{padding:10px}button,input{font:inherit;border:0;border-radius:20px;padding:14px;max-width:90vw}input{user-select:text}button{background:#ffcb33;color:#162338}main{height:74dvh;display:flex;justify-content:space-around;align-items:center;touch-action:none}main[hidden]{display:none}#joy,#jump{touch-action:none;border-radius:50%;width:min(44vw,60dvh);aspect-ratio:1;display:grid;place-items:center}#joy{background:#203254;border:4px solid #587399}#knob{background:var(--team,#2470dd);border:4px solid white;border-radius:50%;width:43%;aspect-ratio:1}#jump{width:min(36vw,48dvh);box-shadow:0 7px #b16a07}#jump:active{translate:0 5px}#leave{font-size:13px;padding:6px 12px}
+</style>
+<header id="msg">Arezzo Party</header><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><button>Entra</button></form>
+<main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><button hidden id="leave">Esci</button>
+<script>
+const CLOUD={url:'https://oqjcoasjtxenbryslmwa.supabase.co',publishableKey:'sb_publishable_k8oPw-wZYmYkeIurVWJQAg_bYlt-xtP'};
+// CoreEngine — canale di stanza su Supabase Realtime (Broadcast), senza librerie esterne.
+// Implementa il minimo del protocollo Phoenix usato da Realtime v1 (JSON, vsn 1.0.0):
+// join del canale, invio/ricezione di "broadcast", heartbeat e riconnessione automatica.
+//
+//   const room = openRoom(CLOUD, 'ABCD', { onMessage: (event, payload) => …, onStatus: (s) => … });
+//   room.send('pad:input', { padId, b: 0b0101 });
+//   room.close();
+//
+// Stati: 'connecting' → 'joined' → ('reconnecting' → 'joined')* → 'closed'.
+// I messaggi inviati mentre il canale non è pronto vengono scartati (gli input sono continui:
+// conta solo l'ultimo stato), tranne quelli con { keep: true } che vengono rimandati appena si rientra.
+
+const HEARTBEAT_MS = 25_000;
+
+function openRoom(cfg, roomCode, { onMessage = () => {}, onStatus = () => {}, channelPrefix = 'room-' } = {}) {
+  const wsUrl = cfg.url.replace(/^http/, 'ws') + `/realtime/v1/websocket?apikey=${encodeURIComponent(cfg.publishableKey)}&vsn=1.0.0`;
+  const topic = `realtime:${channelPrefix}${roomCode}`;
+  let ws = null, ref = 0, joinRef = null, joined = false, closed = false;
+  let hbTimer = null, retry = 0, retryTimer = null;
+  const pending = [];
+
+  const status = (s, info) => { try { onStatus(s, info); } catch (e) { console.error(e); } };
+  const nextRef = () => String(++ref);
+  const raw = (msg) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+
+  function connect() {
+    status(retry ? 'reconnecting' : 'connecting');
+    ws = new WebSocket(wsUrl);
+    ws.onopen = () => {
+      joinRef = nextRef();
+      raw({ topic, event: 'phx_join', ref: joinRef, join_ref: joinRef,
+            payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: false } } });
+      clearInterval(hbTimer);
+      hbTimer = setInterval(() => raw({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: nextRef() }), HEARTBEAT_MS);
+    };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.topic !== topic) return;
+      if (m.event === 'phx_reply' && m.ref === joinRef) {
+        if (m.payload?.status === 'ok') {
+          joined = true; retry = 0; status('joined');
+          while (pending.length) send(...pending.shift());
+        } else {
+          status('error', m.payload?.response);
+        }
+      } else if (m.event === 'broadcast' && m.payload) {
+        try { onMessage(m.payload.event, m.payload.payload || {}); } catch (e) { console.error(e); }
+      } else if (m.event === 'phx_error' || m.event === 'phx_close') {
+        joined = false;
+        if (!closed) ws.close();
+      }
+    };
+    ws.onclose = () => {
+      joined = false; clearInterval(hbTimer);
+      if (closed) return;
+      retry++;
+      const delay = Math.min(10_000, 500 * 2 ** Math.min(retry, 5));
+      status('reconnecting', { delay });
+      retryTimer = setTimeout(connect, delay);
+    };
+    ws.onerror = () => { /* onclose gestisce la riconnessione */ };
+  }
+
+  function send(event, payload = {}, { keep = false } = {}) {
+    if (!joined) { if (keep) pending.push([event, payload, { keep }]); return false; }
+    raw({ topic, event: 'broadcast', ref: nextRef(), join_ref: joinRef, payload: { type: 'broadcast', event, payload } });
+    return true;
+  }
+
+  connect();
+
+  return {
+    send,
+    get joined() { return joined; },
+    close() {
+      closed = true; clearTimeout(retryTimer); clearInterval(hbTimer);
+      if (ws && ws.readyState <= 1) { raw({ topic, event: 'phx_leave', payload: {}, ref: nextRef(), join_ref: joinRef }); ws.close(); }
+      status('closed');
+    },
+  };
+}
+
+const el=id=>document.getElementById(id),code=location.hash.slice(1),storeKey='party-'+code;
+const id=sessionStorage.getItem(storeKey)||crypto.randomUUID().replaceAll('-','');
+sessionStorage.setItem(storeKey,id);
+const valid=/^[a-f0-9]{32}$/.test(code);
+let x=0,y=0,pointer=null,seat=-1,room,active=false,last=0;
+function message(s){el('msg').textContent=s}
+function join(){room.send('join',{id,name:el('nick').value.trim()})}
+function send(jump=false){
+ if(!active||seat<0)return;
+ const seq=Math.max(Date.now()*100,last+1);last=seq;
+ room.send('move',{id,x,y,jump,seq});
+}
+function accept(i){
+ if(!Number.isInteger(i)||i<0||i>3){message('Stanza piena, riprovo…');return}
+ if(seat!==i){seat=i;send()}
+ el('pad').hidden=false;el('enter').hidden=true;el('leave').hidden=false;
+ document.body.style.setProperty('--team',['#1462dc','#ed3358','#149847','#eda409'][i]);
+ message(['BLU','ROSA','VERDE','GIALLO'][i]+' · '+el('nick').value);
+}
+let seen=0;
+el('enter').onsubmit=e=>{
+ e.preventDefault();if(active||!valid||!el('nick').value.trim())return;
+ active=true;el('enter').hidden=true;el('leave').hidden=false;
+ room=openRoom(CLOUD,code,{channelPrefix:'party-',onStatus:s=>{
+  message(s==='joined'?'Attendo il Mac…':'Connessione…');if(s==='joined')join()
+ },onMessage:(event,p)=>{
+  if(!active||!p)return;
+  if(event==='seat'&&p.id===id){seen=Date.now();accept(p.i)}
+  if(event==='sync'&&Array.isArray(p.ids)){
+   seen=Date.now();const i=p.ids.indexOf(id);if(i<0){seat=-1;join()}else accept(i);
+  }
+ }});
+};
+if(!valid){el('enter').hidden=true;message('Inquadra il QR sul Mac')}
+const joy=el('joy');
+function move(e){
+ if(pointer!==e.pointerId)return;
+ const r=joy.getBoundingClientRect(),radius=r.width*.28;
+ const dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2;
+ const d=Math.hypot(dx,dy),k=Math.max(radius,d);
+ const nx=d<radius*.23?0:Math.round(4*dx/k)/4,ny=d<radius*.23?0:Math.round(4*dy/k)/4;
+ el('knob').style.transform='translate('+dx/k*radius+'px,'+dy/k*radius+'px)';
+ if(x!==nx||y!==ny){x=nx;y=ny;send()}
+}
+function stop(){pointer=null;x=y=0;el('knob').style.transform='';send()}
+joy.onpointerdown=e=>{if(pointer===null){pointer=e.pointerId;joy.setPointerCapture(pointer);move(e)}};
+joy.onpointermove=move;joy.onlostpointercapture=stop;
+el('jump').onpointerdown=()=>send(true);
+window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
+el('leave').onclick=()=>{room.send('leave',{id});active=false;room.close();location.reload()};
+setInterval(()=>{if(!active)return;if(Date.now()-seen>5000){message('Attendo il Mac…');if(room.joined)join()}else send()},400);
+</script></html>
