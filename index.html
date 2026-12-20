@@ -1,9 +1,24 @@
 <!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Arezzo Party · Joypad</title>
 <style>
-*{box-sizing:border-box;user-select:none}body{margin:0;color:white;background:#101b34;font:bold 18px system-ui;text-align:center;overscroll-behavior:none}header{padding:10px}button,input{font:inherit;border:0;border-radius:20px;padding:14px;max-width:90vw}input{user-select:text}button{background:#ffcb33;color:#162338}main{height:74dvh;display:flex;justify-content:space-around;align-items:center;touch-action:none}main[hidden]{display:none}#joy,#jump{touch-action:none;border-radius:50%;width:min(44vw,60dvh);aspect-ratio:1;display:grid;place-items:center}#joy{background:#203254;border:4px solid #587399}#knob{background:var(--team,#2470dd);border:4px solid white;border-radius:50%;width:43%;aspect-ratio:1}#jump{width:min(36vw,48dvh);box-shadow:0 7px #b16a07}#jump:active{translate:0 5px}#leave{font-size:13px;padding:6px 12px}
+*{box-sizing:border-box;user-select:none}body{margin:0;color:white;background:#101b34;font:bold 18px system-ui;text-align:center;overscroll-behavior:none}header{padding:8px}button,input{font:inherit;border:0;border-radius:20px;padding:14px;max-width:90vw}input{user-select:text}button{background:#ffcb33;color:#162338}main{height:min(74dvh,calc(100dvh - 106px));display:flex;justify-content:space-around;align-items:center;touch-action:none}main[hidden]{display:none}#joy,#jump{touch-action:none;border-radius:50%;width:min(44vw,60dvh);aspect-ratio:1;display:grid;place-items:center}#joy{background:#203254;border:4px solid #587399}#knob{background:var(--team,#2470dd);border:4px solid white;border-radius:50%;width:43%;aspect-ratio:1}#jump{width:min(36vw,48dvh);box-shadow:0 7px #b16a07}#jump:active{translate:0 5px}#leave{font-size:13px;padding:6px 12px}
+
+#camera{margin:14px auto;max-width:380px;padding:0 16px;font-size:15px}
+#camera label{cursor:pointer}#camera small{display:block;color:#cad7f6;font-weight:500;line-height:1.35;margin:8px}
+#preview{width:98px;height:98px;border-radius:26px;object-fit:cover;vertical-align:middle}
+#camera input[type=checkbox]{width:20px;height:20px;vertical-align:middle;accent-color:#ffc931}
+#take,#skip{padding:10px 15px;border-radius:15px;background:#283e68;color:white;display:inline-block;margin:5px}
+#skip{font-size:14px}#faceState{font-size:13px;color:#ffdd7d}
+#enter{padding-bottom:25px}#enter h2{margin:.5em 0}
 </style>
-<header id="msg">Arezzo Party</header><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><button>Entra</button></form>
+<header id="msg">Arezzo Party</header><div id="faceState" role="status"></div><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><section hidden id="camera">
+ <label id="take" for="selfie">📷 Scatta un selfie</label><input hidden type="file" id="selfie" capture="user" accept="image/*">
+ <img hidden id="preview" alt="Anteprima">
+ <small>Viso al centro, ben illuminato. Una sola persona.</small>
+ <label hidden id="consent"><input type="checkbox" id="agree">Autorizzo l’invio al Mac e a Kie AI per creare la mia caricatura. Il PNG resta sul Mac e appare sulla TV.</label>
+ <input hidden type="checkbox" id="reuse"><label hidden id="reuseText" for="reuse">Usa la mia ultima caricatura</label>
+ <div><button type="button" id="skip">Gioca senza foto</button></div>
+</section><button>Entra</button></form>
 <main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><button hidden id="leave">Esci</button>
 <script>
 const CLOUD={url:'https://oqjcoasjtxenbryslmwa.supabase.co',publishableKey:'sb_publishable_k8oPw-wZYmYkeIurVWJQAg_bYlt-xtP'};
@@ -89,11 +104,98 @@ function openRoom(cfg, roomCode, { onMessage = () => {}, onStatus = () => {}, ch
   };
 }
 
-const el=id=>document.getElementById(id),code=location.hash.slice(1),storeKey='party-'+code;
-const id=sessionStorage.getItem(storeKey)||crypto.randomUUID().replaceAll('-','');
-sessionStorage.setItem(storeKey,id);
+// The QR carries the host public key. Supabase relays only encrypted photo packets.
+function party64(bytes){
+ let s='';
+ for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ return btoa(s).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+}
+function partyBytes(s){return Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0))}
+async function partyKeys(){
+ const pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveKey']);
+ return {secret:pair.privateKey,pub:party64(new Uint8Array(await crypto.subtle.exportKey('raw',pair.publicKey)))};
+}
+async function partyCipher(secret,pub){
+ const key=await crypto.subtle.importKey('raw',partyBytes(pub),{name:'ECDH',namedCurve:'P-256'},false,[]);
+ return crypto.subtle.deriveKey({name:'ECDH',public:key},secret,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+function partyParams(code,id,iv){
+ return {name:'AES-GCM',iv,additionalData:new TextEncoder().encode(code+id)};
+}
+
+const el=id=>document.getElementById(id),[code,hostKey,hostMode]=location.hash.slice(1).split('.'),storeKey='party-'+code;
+let id=crypto.randomUUID().replaceAll('-','');
+try{id=sessionStorage.getItem(storeKey)||id;sessionStorage.setItem(storeKey,id)}catch{}
 const valid=/^[a-f0-9]{32}$/.test(code);
 let x=0,y=0,pointer=null,seat=-1,room,active=false,last=0;
+let packet=null,latest=0,preparing=false;
+const cacheName=hostMode==='demo'?'arezzo-demo-v1':'arezzo-avatar-v1';
+let identity='';
+try{identity=localStorage.getItem(cacheName)||''}catch{}
+const cameraEnabled=valid&&/^[\w-]{87}$/.test(hostKey||'')&&crypto.subtle;
+if(cameraEnabled){
+ el('camera').hidden=false;
+ if(/^[0-9a-f]{32}$/.test(identity)){
+  el('reuse').hidden=false;el('reuse').checked=true;el('reuseText').hidden=false;
+ }
+}
+function sayFace(s){el('faceState').textContent=s}
+el('selfie').onchange=()=>{
+ const file=el('selfie').files[0];
+ if(!file)return;
+ el('reuse').checked=false;
+ const img=el('preview');
+ img.onerror=()=>{clearSelfie();message('Foto non leggibile. Riprova con la fotocamera.')};
+ img.onload=()=>URL.revokeObjectURL(img.src);
+ img.src=URL.createObjectURL(file);img.hidden=false;
+ el('consent').hidden=false;el('agree').required=true;
+};
+function clearSelfie(){
+ el('selfie').value='';el('preview').hidden=true;el('preview').removeAttribute('src');
+ el('consent').hidden=true;el('agree').required=false;el('agree').checked=false;
+}
+el('skip').onclick=()=>{clearSelfie();el('reuse').checked=false;el('enter').requestSubmit()};
+el('reuse').onchange=()=>{if(el('reuse').checked)clearSelfie()};
+async function compressPhoto(){
+ const img=el('preview');await img.decode();
+ const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');
+ for(const size of [768,640,512,416,336]){
+  const scale=Math.min(1,size/Math.max(img.naturalWidth,img.naturalHeight));
+  canvas.width=Math.round(img.naturalWidth*scale);canvas.height=Math.round(img.naturalHeight*scale);
+  ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  const blob=await new Promise(r=>canvas.toBlob(r,'image/jpeg',.81));
+  if(blob&&blob.size<58000)return new Uint8Array(await blob.arrayBuffer());
+ }
+ throw Error('dimensione');
+}
+async function preparePhoto(){
+ if(!cameraEnabled)return;
+ const file=el('selfie').files[0];
+ if(!file&&!el('reuse').checked)return;
+ if(file&&!el('agree').checked)throw Error('consenso');
+ const jpeg=file?await compressPhoto():new Uint8Array();
+ if(file)identity=crypto.randomUUID().replaceAll('-','');
+ const plain=new Uint8Array(32+jpeg.length);
+ plain.set(new TextEncoder().encode(identity));plain.set(jpeg,32);
+ const pair=await partyKeys(),iv=crypto.getRandomValues(new Uint8Array(12));
+ const key=await partyCipher(pair.secret,hostKey);
+ const body=await crypto.subtle.encrypt(partyParams(code,id,iv),key,plain);
+ packet={id,pub:pair.pub,iv:party64(iv),body:party64(new Uint8Array(body))};
+ clearSelfie();sayFace(file?'Invio selfie…':'Cerco la tua caricatura…');
+}
+function offerPhoto(){
+ if(!packet||Date.now()-latest<4500)return;
+ if(room.send('avatar',packet))latest=Date.now();
+}
+function faceStatus(status){
+ const labels={busy:'🎁 Caricatura in arrivo · puoi giocare!',ready:'Sei in TV!',missing:'Nessuna caricatura su questo Mac. Esci e scatta un selfie.',limit:'Limite raggiunto · gioca con il personaggio base',error:'Caricatura non disponibile · puoi giocare lo stesso'};
+ if(!Object.hasOwn(labels,status))return;
+ packet=null;sayFace(labels[status]);
+ if(identity&&(status==='busy'||status==='ready')){
+  try{localStorage.setItem(cacheName,identity)}catch{}
+ }
+}
+
 function message(s){el('msg').textContent=s}
 function join(){room.send('join',{id,name:el('nick').value.trim()})}
 function send(jump=false){
@@ -103,19 +205,27 @@ function send(jump=false){
 }
 function accept(i){
  if(!Number.isInteger(i)||i<0||i>3){message('Stanza piena, riprovo…');return}
+ offerPhoto();
  if(seat!==i){seat=i;send()}
  el('pad').hidden=false;el('enter').hidden=true;el('leave').hidden=false;
  document.body.style.setProperty('--team',['#1462dc','#ed3358','#149847','#eda409'][i]);
  message(['BLU','ROSA','VERDE','GIALLO'][i]+' · '+el('nick').value);
 }
 let seen=0;
-el('enter').onsubmit=e=>{
+el('enter').onsubmit=async e=>{
  e.preventDefault();if(active||!valid||!el('nick').value.trim())return;
+ if(preparing)return;
+ if(cameraEnabled){
+  preparing=true;message('Preparo il joypad…');
+  try{await preparePhoto()}catch{message('Foto non leggibile. Riprova o gioca senza foto.');return}
+  finally{preparing=false}
+ }
  active=true;el('enter').hidden=true;el('leave').hidden=false;
  room=openRoom(CLOUD,code,{channelPrefix:'party-',onStatus:s=>{
   message(s==='joined'?'Attendo il Mac…':'Connessione…');if(s==='joined')join()
  },onMessage:(event,p)=>{
   if(!active||!p)return;
+  if(event==='face'&&p.id===id&&cameraEnabled)faceStatus(p.status);
   if(event==='seat'&&p.id===id){seen=Date.now();accept(p.i)}
   if(event==='sync'&&Array.isArray(p.ids)){
    seen=Date.now();const i=p.ids.indexOf(id);if(i<0){seat=-1;join()}else accept(i);
