@@ -26,6 +26,12 @@ button{cursor:pointer}input{border-radius:14px}
 @media(orientation:landscape) and (max-height:430px){#pad{height:calc(100dvh - 125px)}#joy{width:calc(100dvh - 135px)}}
 #remote #other{background:#ffcb54}
 @media(max-width:450px){#remote button,#leave{font-size:14px;padding:10px 9px;margin:2px}}
+body.playing{overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;-webkit-touch-callout:none}
+body.playing #pad,body.playing #pad *{touch-action:none;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;-webkit-touch-callout:none}
+#jump:active{translate:none}
+#jump.pressed{box-shadow:inset 0 5px 8px #96410070,0 2px #b16a07;filter:brightness(.95)}
+#knob{pointer-events:none}
+#retry{font-size:14px;padding:8px 14px;background:#ffe5a7;touch-action:manipulation}
 </style>
 <header id="msg">Arezzo Party</header><div id="faceState" role="status"></div><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><section hidden id="camera">
  <label id="take" for="selfie">📷 Scatta un selfie</label><input hidden type="file" id="selfie" capture="user" accept="image/*">
@@ -35,7 +41,7 @@ button{cursor:pointer}input{border-radius:14px}
  <input hidden type="checkbox" id="reuse"><label hidden id="reuseText" for="reuse">Usa la mia ultima caricatura</label>
  <div><button type="button" id="skip">Gioca senza foto</button></div>
 </section><button>Entra</button></form>
-<main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="remote" hidden><button id="go">Panettone</button><button id="other">Baroccio</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="leave">Esci</button>
+<main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="remote" hidden><button id="go">Panettone</button><button id="other">Baroccio</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="retry">Ricollega</button><button hidden id="leave">Esci</button>
 <script>
 const CLOUD={url:'https://oqjcoasjtxenbryslmwa.supabase.co',publishableKey:'sb_publishable_k8oPw-wZYmYkeIurVWJQAg_bYlt-xtP'};
 // CoreEngine — canale di stanza su Supabase Realtime (Broadcast), senza librerie esterne.
@@ -63,42 +69,68 @@ function openRoom(cfg, roomCode, { onMessage = () => {}, onStatus = () => {}, ch
   const nextRef = () => String(++ref);
   const raw = (msg) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); };
 
+  // A socket can remain OPEN after a phone changes networks. Retire it
+  // explicitly so delayed callbacks can never disturb its replacement.
+  const playing = channelPrefix === 'party-';
+  let deadline = null;
+  function retire() {
+    clearInterval(hbTimer); clearTimeout(deadline); clearTimeout(retryTimer);
+    const old = ws;
+    joined = false; ws = null;
+    if (old) {
+      old.onmessage = old.onopen = old.onerror = old.onclose = null;
+      if (old.readyState <= 1) old.close();
+    }
+  }
+  function reconnect(immediate = false) {
+    if (closed) return;
+    retire();
+    retry++;
+    const delay = immediate ? 0 : Math.min(playing ? 4000 : 10000, 500 * 2 ** Math.min(retry-1,5));
+    status('reconnecting', { delay });
+    retryTimer = setTimeout(connect, delay);
+  }
   function connect() {
+    if (closed) return;
     status(retry ? 'reconnecting' : 'connecting');
-    ws = new WebSocket(wsUrl);
+    try { ws = new WebSocket(wsUrl); } catch { reconnect(); return; }
+    const current = ws;
+    let ping = null;
+    deadline = setTimeout(() => reconnect(), 12000);
     ws.onopen = () => {
+      if (ws !== current) return;
       joinRef = nextRef();
       raw({ topic, event: 'phx_join', ref: joinRef, join_ref: joinRef,
             payload: { config: { broadcast: { self: false, ack: false }, presence: { key: '' }, private: false } } });
-      clearInterval(hbTimer);
-      hbTimer = setInterval(() => raw({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: nextRef() }), HEARTBEAT_MS);
     };
     ws.onmessage = (ev) => {
+      if (ws !== current) return;
       let m; try { m = JSON.parse(ev.data); } catch { return; }
+      if (m.topic === 'phoenix' && m.event === 'phx_reply' && ping && m.ref === ping) {
+        clearTimeout(deadline); ping = null; return;
+      }
       if (m.topic !== topic) return;
-      if (m.event === 'phx_reply' && m.ref === joinRef) {
-        if (m.payload?.status === 'ok') {
-          joined = true; retry = 0; status('joined');
-          while (pending.length) send(...pending.shift());
-        } else {
-          status('error', m.payload?.response);
+      if (m.event === 'phx_reply' && m.ref === joinRef && !joined) {
+        if (m.payload?.status !== 'ok') {
+          status('error', m.payload?.response); reconnect(); return;
         }
-      } else if (m.event === 'broadcast' && m.payload) {
+        clearTimeout(deadline);
+        joined = true; retry = 0;
+        hbTimer = setInterval(() => {
+          if (ws !== current || ping) return;
+          ping = nextRef();
+          deadline = setTimeout(() => reconnect(), playing ? 5000 : 12000);
+          raw({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: ping });
+        },playing ? 6000 : HEARTBEAT_MS);
+        status('joined');
+        while (pending.length && joined) send(...pending.shift());
+      } else if (m.event === 'broadcast' && joined) {
         try { onMessage(m.payload.event, m.payload.payload || {}); } catch (e) { console.error(e); }
       } else if (m.event === 'phx_error' || m.event === 'phx_close') {
-        joined = false;
-        if (!closed) ws.close();
+        reconnect();
       }
     };
-    ws.onclose = () => {
-      joined = false; clearInterval(hbTimer);
-      if (closed) return;
-      retry++;
-      const delay = Math.min(10_000, 500 * 2 ** Math.min(retry, 5));
-      status('reconnecting', { delay });
-      retryTimer = setTimeout(connect, delay);
-    };
-    ws.onerror = () => { /* onclose gestisce la riconnessione */ };
+    ws.onclose = ws.onerror = () => { if (ws === current) reconnect(); };
   }
 
   function send(event, payload = {}, { keep = false } = {}) {
@@ -112,9 +144,11 @@ function openRoom(cfg, roomCode, { onMessage = () => {}, onStatus = () => {}, ch
   return {
     send,
     get joined() { return joined; },
+    reconnect() { reconnect(true); },
     close() {
-      closed = true; clearTimeout(retryTimer); clearInterval(hbTimer);
-      if (ws && ws.readyState <= 1) { raw({ topic, event: 'phx_leave', payload: {}, ref: nextRef(), join_ref: joinRef }); ws.close(); }
+      closed = true;
+      if (joined) raw({ topic, event: 'phx_leave', payload: {}, ref: nextRef(), join_ref: joinRef });
+      retire();
       status('closed');
     },
   };
@@ -184,10 +218,11 @@ async function compressPhoto(){
  }
  throw Error('dimensione');
 }
-async function preparePhoto(){
+async function preparePhoto(restore=false){
  if(!cameraEnabled)return;
- const file=el('selfie').files[0];
- if(!file&&!el('reuse').checked)return;
+ const file=restore?null:el('selfie').files[0];
+ if(!restore&&!file&&!el('reuse').checked)return;
+ if(restore&&!/^[a-f0-9]{32}$/.test(identity))return;
  if(file&&!el('agree').checked)throw Error('consenso');
  const jpeg=file?await compressPhoto():new Uint8Array();
  if(file)identity=crypto.randomUUID().replaceAll('-','');
@@ -208,28 +243,33 @@ function faceStatus(status){
  if(!Object.hasOwn(labels,status))return;
  packet=null;sayFace(labels[status]);
  if(identity&&(status==='busy'||status==='ready')){
+  canRestore=true;
   try{localStorage.setItem(cacheName,identity)}catch{}
  }
 }
 
 function message(s){el('msg').textContent=s}
 function join(){room.send('join',{id,name:el('nick').value.trim()})}
+let lastSent=0,canRestore=false;
 function send(jump=false){
- if(!active||seat<0)return;
+ if(!active||seat<0||!room?.joined)return;
+ lastSent=Date.now();
  const seq=Math.max(Date.now()*100,last+1);last=seq;
  room.send('move',{id,x,y,jump,seq});
 }
 function accept(i){
  if(!Number.isInteger(i)||i<0||i>3){message('Stanza piena, riprovo…');return}
  offerPhoto();
- if(seat!==i){seat=i;send()}
+ if(seat!==i){seat=i;ackAt=Date.now();ack=-1;send()}
+ document.body.classList.add('playing');
+ el('retry').hidden=true;
  el('pad').hidden=false;el('enter').hidden=true;el('leave').hidden=false;
  document.body.style.setProperty('--team',['#1462dc','#ed3358','#149847','#eda409'][i]);
  message(['BLU','ROSA','VERDE','GIALLO'][i]+' · '+el('nick').value);
 }
-let phase='';
+let phase='',cart=false;
 function showCommands(p){
- phase=p.phase;
+ phase=p.phase;cart=p.mode==='cart';
  el('jump').textContent=p.mode==='cart'?'SPARA':'SALTA';
  el('other').hidden=phase==='pause'||!p.mode;
  el('other').textContent=p.mode==='cart'?'Panettone':'Baroccio';
@@ -246,7 +286,16 @@ function command(cmd){
 el('go').onclick=()=>command(phase==='pause'?'resume':'start');
 el('other').onclick=()=>command('other');
 el('toLobby').onclick=()=>command('lobby');
-let seen=0;
+let seen=0,ackAt=0,ack=-1,joinedAt=0,lastRetry=0;
+function disconnected(){
+ seat=-1;stop();el('remote').hidden=true;el('retry').hidden=false;
+ message('Connessione interrotta · rientro in corso…');
+}
+function retry(){
+ if(!active||Date.now()-lastRetry<1000)return;
+ lastRetry=Date.now();disconnected();room.reconnect();
+}
+el('retry').onclick=retry;
 el('enter').onsubmit=async e=>{
  e.preventDefault();if(active||!valid||!el('nick').value.trim())return;
  if(preparing)return;
@@ -257,13 +306,29 @@ el('enter').onsubmit=async e=>{
  }
  active=true;el('enter').hidden=true;el('leave').hidden=false;
  room=openRoom(CLOUD,code,{channelPrefix:'party-',onStatus:s=>{
-  message(s==='joined'?'Attendo il Mac…':'Connessione…');if(s==='joined')join()
+  if(!active)return;
+  if(s==='joined'){
+   seen=joinedAt=ackAt=Date.now();ack=-1;message('Attendo il Mac…');join();
+  }else if(s==='connecting')message('Connessione…');
+  else disconnected();
  },onMessage:(event,p)=>{
   if(!active||!p)return;
   if(event==='face'&&p.id===id&&cameraEnabled)faceStatus(p.status);
-  if(event==='seat'&&p.id===id){seen=Date.now();accept(p.i)}
+  if(event==='seat'&&p.id===id){
+   seen=Date.now();accept(p.i);
+   if(p.fresh&&canRestore&&!packet){
+    latest=0;preparePhoto(true).then(offerPhoto).catch(()=>sayFace('Avatar non disponibile'));
+   }
+  }
   if(event==='sync'&&Array.isArray(p.ids)){
-   seen=Date.now();const i=p.ids.indexOf(id);if(i<0){seat=-1;join()}else accept(i);showCommands(p);
+   seen=Date.now();
+   const i=p.ids.indexOf(id);
+   if(i<0){seat=-1;stop();join()}
+   else{
+    accept(i);
+    if(!Array.isArray(p.acks)||p.acks[i]!==ack){ack=p.acks?.[i];ackAt=seen}
+   }
+   showCommands(p);
   }
  }});
 };
@@ -272,7 +337,7 @@ const joy=el('joy');
 let moveTimer=0,sentAt=0;
 function moveSoon(){
  if(moveTimer)return;
- const delay=48-(performance.now()-sentAt);
+ const delay=58-(performance.now()-sentAt);
  if(delay<=0){send();sentAt=performance.now()}
  else moveTimer=setTimeout(()=>{moveTimer=0;send();sentAt=performance.now()},delay);
 }
@@ -286,11 +351,84 @@ function move(e){
  el('knob').style.transform='translate('+dx/k*radius+'px,'+dy/k*radius+'px)';
  if(x!==nx||y!==ny){x=nx;y=ny;moveSoon()}
 }
-function stop(){clearTimeout(moveTimer);moveTimer=0;sentAt=0;pointer=null;x=y=0;el('knob').style.transform='';send()}
-joy.onpointerdown=e=>{if(pointer===null){pointer=e.pointerId;joy.setPointerCapture(pointer);move(e)}};
-joy.onpointermove=move;joy.onlostpointercapture=stop;joy.onpointercancel=stop;
-el('jump').onpointerdown=()=>send(true);
-window.addEventListener('blur',stop);document.addEventListener('visibilitychange',stop);
+const actionButton=el('jump'),pad=el('pad');
+let lastPress=-Infinity;
+function releaseStick(){
+ clearTimeout(moveTimer);moveTimer=0;sentAt=0;pointer=null;x=y=0;
+ el('knob').style.transform='';send();
+}
+function stop(){
+ releaseStick();lastPress=-Infinity;actionButton.classList.remove('pressed');
+}
+function press(){
+ if(!active||seat<0)return;
+ actionButton.classList.add('pressed');
+ const now=performance.now();
+ // Ignore repeated taps well inside the cannon's 720 ms reload.
+ if(now-lastPress<(cart?140:60))return;
+ lastPress=now;send(true);
+}
+function cancelDefault(e){if(e.cancelable)e.preventDefault()}
+function onPad(e){if(!pad.hidden)cancelDefault(e)}
+for(const event of ['touchstart','touchmove','touchend','touchcancel','gesturestart','gesturechange','gestureend','dblclick','contextmenu']){
+ pad.addEventListener(event,onPad,{passive:false});
+}
+// Touch events handle both thumbs independently. Do not double-send the
+// compatibility pointer or click generated by the same physical contact.
+const directTouch='ontouchstart' in window;
+if(directTouch){
+ const stickTouch=t=>move({pointerId:t.identifier,clientX:t.clientX,clientY:t.clientY});
+ joy.addEventListener('touchstart',e=>{
+  if(pointer!==null)return;
+  const t=e.changedTouches[0];pointer=t.identifier;stickTouch(t);
+ },{passive:false});
+ joy.addEventListener('touchmove',e=>{
+  for(const t of e.changedTouches)if(pointer===t.identifier)stickTouch(t)
+ },{passive:false});
+ for(const type of ['touchend','touchcancel']){
+  joy.addEventListener(type,e=>{
+   for(const t of e.changedTouches)if(pointer===t.identifier)releaseStick();
+  },{passive:false});
+  actionButton.addEventListener(type,()=>actionButton.classList.remove('pressed'),{passive:false});
+ }
+ actionButton.addEventListener('touchstart',press,{passive:false});
+}
+function fromTouch(e){return directTouch&&e?.pointerType==='touch'}
+joy.onpointerdown=e=>{
+ if(fromTouch(e)||pointer!==null)return;
+ pointer=e.pointerId;joy.setPointerCapture(pointer);move(e);
+};
+joy.onpointermove=e=>{if(!fromTouch(e))move(e)};
+joy.onlostpointercapture=joy.onpointercancel=joy.onpointerup=e=>{
+ if(!fromTouch(e)&&pointer!==null&&(!e||pointer===e.pointerId))releaseStick()
+};
+actionButton.onpointerdown=e=>{
+ if(fromTouch(e))return;
+ if(e){cancelDefault(e);actionButton.setPointerCapture(e.pointerId)}
+ press();
+};
+actionButton.onpointerup=actionButton.onpointercancel=actionButton.onlostpointercapture=()=>{
+ actionButton.classList.remove('pressed');
+};
+actionButton.onclick=e=>{if(e.detail===0){press();actionButton.classList.remove('pressed')}};
+function wake(){
+ if(!active||document.hidden)return;
+ if(!room.joined||Date.now()-seen>4500)retry();
+ else send();
+}
+window.addEventListener('blur',stop);
+window.addEventListener('pagehide',stop);
+window.addEventListener('pageshow',wake);
+window.addEventListener('online',wake);
+window.addEventListener('offline',()=>{if(active)disconnected()});
+document.addEventListener('visibilitychange',()=>document.hidden?stop():wake());
 el('leave').onclick=()=>{room.send('leave',{id});active=false;room.close();location.reload()};
-setInterval(()=>{if(!active)return;if(Date.now()-seen>5000){message('Attendo il Mac…');if(room.joined)join()}else send()},400);
+setInterval(()=>{
+ if(!active||document.hidden||!room.joined)return;
+ const now=Date.now();
+ if(now-seen>6500||(seat>=0&&now-ackAt>6500)){retry();return}
+ if(seat<0){
+  if(now-joinedAt>2000){joinedAt=now;join()}
+ }else if(now-lastSent>=360)send();
+},200);
 </script></html>
