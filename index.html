@@ -24,6 +24,8 @@ button{cursor:pointer}input{border-radius:14px}
 #remote #go{background:#75f3c7}
 #msg{padding-top:max(8px,env(safe-area-inset-top))}
 @media(orientation:landscape) and (max-height:430px){#pad{height:calc(100dvh - 125px)}#joy{width:calc(100dvh - 135px)}}
+#remote #other{background:#ffcb54}
+@media(max-width:450px){#remote button,#leave{font-size:14px;padding:10px 9px;margin:2px}}
 </style>
 <header id="msg">Arezzo Party</header><div id="faceState" role="status"></div><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><section hidden id="camera">
  <label id="take" for="selfie">📷 Scatta un selfie</label><input hidden type="file" id="selfie" capture="user" accept="image/*">
@@ -33,7 +35,7 @@ button{cursor:pointer}input{border-radius:14px}
  <input hidden type="checkbox" id="reuse"><label hidden id="reuseText" for="reuse">Usa la mia ultima caricatura</label>
  <div><button type="button" id="skip">Gioca senza foto</button></div>
 </section><button>Entra</button></form>
-<main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="remote" hidden><button id="go">Inizia</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="leave">Esci</button>
+<main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="remote" hidden><button id="go">Panettone</button><button id="other">Baroccio</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="leave">Esci</button>
 <script>
 const CLOUD={url:'https://oqjcoasjtxenbryslmwa.supabase.co',publishableKey:'sb_publishable_k8oPw-wZYmYkeIurVWJQAg_bYlt-xtP'};
 // CoreEngine — canale di stanza su Supabase Realtime (Broadcast), senza librerie esterne.
@@ -228,7 +230,10 @@ function accept(i){
 let phase='';
 function showCommands(p){
  phase=p.phase;
- const label={ready:'Inizia',end:'Rigioca',pause:'Riprendi'}[phase];
+ el('jump').textContent=p.mode==='cart'?'SPARA':'SALTA';
+ el('other').hidden=phase==='pause'||!p.mode;
+ el('other').textContent=p.mode==='cart'?'Panettone':'Baroccio';
+ const label={ready:p.mode?'Panettone':'Inizia',end:'Rigioca',pause:'Riprendi'}[phase];
  el('remote').hidden=seat<0||p.captain!==seat||!label;
  el('go').textContent=label||'';
  el('toLobby').hidden=phase!=='end';
@@ -239,6 +244,7 @@ function command(cmd){
  el('remote').hidden=true;
 }
 el('go').onclick=()=>command(phase==='pause'?'resume':'start');
+el('other').onclick=()=>command('other');
 el('toLobby').onclick=()=>command('lobby');
 let seen=0;
 el('enter').onsubmit=async e=>{
