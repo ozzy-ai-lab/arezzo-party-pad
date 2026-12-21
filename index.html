@@ -38,16 +38,39 @@ body.playing #pad,body.playing #pad *{touch-action:none;-webkit-tap-highlight-co
 #sequence{font-size:23px;letter-spacing:6px;color:#ffcf54}
 #tilt{padding:9px 16px;background:#ffcf54;font-size:15px}
 #puzzle[hidden],#tilt[hidden]{display:none}
+body{font-family:-apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:radial-gradient(ellipse at 90% 0,#30325e,transparent 58%),#0a0d18;color:#f6f7ff;padding:0 12px max(12px,env(safe-area-inset-bottom))}
+#enter{max-width:380px;margin:9vh auto 0}#enter h2{font-size:32px;letter-spacing:-.05em}
+#enter>button,#nick{padding:16px;border-radius:16px;width:100%;margin:6px auto}
+#enter>button,#controls button:first-child{background:#8df2d2;color:#092a2b}
+#nick{background:#fff1;border:1px solid #fff4;color:white;font-size:18px}
+#nick::placeholder{color:#ccd3e8}
+#captain{background:#ffd590;color:#352310;border-radius:30px;font-size:12px;padding:4px 10px;display:inline-block}
+#captain[hidden],#panel[hidden]{display:none}
+#panel{max-width:540px;margin:auto;text-align:left}
+#panel h2{font-size:clamp(25px,6vw,34px);letter-spacing:-.05em;margin:12px 0}
+#panel p{font-size:16px;line-height:1.35;color:#ccd3e8;font-weight:450;margin:9px 0}
+#panel button{width:100%;padding:13px 15px;margin:4px 0;background:#ffffff10;border:1px solid #ffffff20;color:white;text-align:left;border-radius:16px;font-size:17px}
+#panel button:active{background:#8df2d244;transform:scale(.985)}
+#panel button small{display:block;font-weight:500;opacity:.8;margin-top:3px}
+#panel button.mine{border-color:#8df2d2;color:#8df2d2}
+#panel.live{display:inline-block;width:auto}
+#panel.live button{font-size:14px;padding:9px 16px;background:#ffffff17;color:white}
+#panel.live #controls{display:inline}
+#jump{background:#8df2d2;color:#102637;box-shadow:none;font-size:clamp(14px,4vw,25px)}
+#joy{background:#ffffff08;border:1px solid #fff3;box-shadow:inset 0 0 26px #0005}
+#msg{font-size:16px}#leave{opacity:.82}
+#pad{height:min(61dvh,calc(100dvh - 173px))}
+@media(orientation:landscape) and (max-height:480px){#pad{height:calc(100dvh - 140px)}#digits button{height:calc((100dvh - 186px)/3)}}
 </style>
-<header id="msg">Arezzo Party</header><div id="faceState" role="status"></div><form id="enter"><h2>Alò, come ti chiami?</h2><input id="nick" placeholder="Nome di gioco" maxlength="14" required><section hidden id="camera">
+<header id="msg">Arezzo Party</header><div id="faceState" role="status"></div><form id="enter"><h2>Alò, chi sei?</h2><input id="nick" placeholder="Il tuo nome" autocomplete="nickname" maxlength="14" required><section hidden id="camera">
  <label id="take" for="selfie">📷 Scatta un selfie</label><input hidden type="file" id="selfie" capture="user" accept="image/*">
  <img hidden id="preview" alt="Anteprima">
  <small>Viso al centro, ben illuminato. Una sola persona.</small>
  <label hidden id="consent"><input type="checkbox" id="agree">Autorizzo l’invio al Mac e a Kie AI per creare la mia caricatura. Il PNG resta sul Mac e appare sulla TV.</label>
  <input hidden type="checkbox" id="reuse"><label hidden id="reuseText" for="reuse">Usa la mia ultima caricatura</label>
  <div><button type="button" id="skip">Gioca senza foto</button></div>
-</section><button>Entra</button></form>
-<button hidden id="tilt">Attiva inclinazione</button><section hidden id="puzzle"><div id="sequence"></div><div id="digits"><button id="num1">1</button><button id="num2">2</button><button id="num3">3</button><button id="num4">4</button><button id="num5">5</button><button id="num6">6</button><button id="num7">7</button><button id="num8">8</button><button id="num9">9</button></div></section><main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="remote" hidden><button id="go">Panettone</button><button id="other">Baroccio</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="retry">Ricollega</button><button hidden id="leave">Esci</button>
+</section><button>Entra in partita</button></form>
+<button hidden id="tilt">Attiva inclinazione</button><section hidden id="puzzle"><div id="sequence"></div><div id="digits"><button id="num1">1</button><button id="num2">2</button><button id="num3">3</button><button id="num4">4</button><button id="num5">5</button><button id="num6">6</button><button id="num7">7</button><button id="num8">8</button><button id="num9">9</button></div></section><main id="pad" hidden><div id="joy"><div id="knob"></div></div><button id="jump">SALTA</button></main><div id="captain" hidden>★ Capitano</div><section id="panel" hidden><div id="readout"></div><div id="controls"></div></section><div id="remote" hidden><button id="go">Panettone</button><button id="other">Baroccio</button><button id="toLobby" hidden>In piazza</button></div><button hidden id="retry">Ricollega</button><button hidden id="leave">Esci</button>
 <script>
 const CLOUD={url:'https://oqjcoasjtxenbryslmwa.supabase.co',publishableKey:'sb_publishable_k8oPw-wZYmYkeIurVWJQAg_bYlt-xtP'};
 // CoreEngine — canale di stanza su Supabase Realtime (Broadcast), senza librerie esterne.
@@ -289,7 +312,7 @@ el('tilt').onclick=async()=>{
  const D=window.DeviceOrientationEvent;
  try{
   if(!D||(D.requestPermission&&await D.requestPermission()!=='granted'))throw Error();
-  if(!driving||seat!==3)return;
+  if(!driving||el('tilt').hidden)return;
   tilting=true;center=null;lastTilt=performance.now();
   el('tilt').textContent='Tieni fermo il telefono…';
  }catch{el('tilt').textContent='Usa lo stick · Riprova sensore'}
@@ -310,15 +333,59 @@ setInterval(()=>{
   el('tilt').textContent='Usa lo stick · Riprova sensore';
  }
 },400);
+let panelKey='';
+function phoneMenu(p,role){
+ const v=p.menu;
+ if(!v||seat<0)return;
+ const chief=p.captain===seat,live=v.page==='live',roles=v.game===2&&v.page==='rules';
+ el('captain').hidden=!chief;el('remote').hidden=true;
+ el('panel').hidden=live&&!chief;
+ el('pad').style.display=live&&!engine?'':'none';
+ el('panel').className=live?'live':'';
+ if(!live){el('tilt').hidden=true;el('puzzle').hidden=true;engine=null;if(pointer!==null||x||y)releaseStick()}
+ if(live){
+  el('jump').textContent=['SPARA','USA',['STERZA','SPARA','PIN','FISSA'][role],'SALTA','SPARA'][v.game];
+  if(v.game===1)message('Aurora · Prendi, versa e servi');
+  if(v.game===2&&role===0){message('PILOTA · Schiva i banchi');el('jump').style.visibility='hidden'}
+  else el('jump').style.visibility='visible';
+ }else message(v.tag);
+ const stamp=JSON.stringify([v,chief,seat]);
+ if(panelKey===stamp)return;
+ if(window.scrollTo)window.scrollTo(0,0);
+ panelKey=stamp;
+ const top=el('readout'),buttons=el('controls');top.replaceChildren();buttons.replaceChildren();
+ function add(parent,tag,text){const n=document.createElement(tag);n.textContent=text;parent.append(n);return n}
+ function option(cmd,label,sub){
+  const b=add(buttons,'button',label);
+  if(sub)add(b,'small',sub);
+  b.onclick=()=>{if(active&&room?.joined)room.send('menu',{id,cmd,rev:v.rev})};
+  return b;
+ }
+ if(!live){
+  add(top,'h2',v.title);
+  if(!roles)add(top,'p',v.info);
+  if(roles){
+   add(top,'p','Tocca un ruolo per scambiarlo con il tuo. Il capitano dà il via.');
+   ['Pilota','Cannoniere','Meccanico','Carico'].forEach((job,i)=>{
+    const mine=role===i;
+    const b=option('role'+i,job+' · '+(mine?'Tu':v.roster[v.roles.indexOf(i)]||'CPU'),['Schiva i banchi','Spara ai bersagli rossi','Copia i PIN di 3 cifre','Inclina o usa lo stick'][i]);
+    if(mine)b.className='mine';
+   });
+  }else for(const line of v.lines)add(top,'p',line);
+  if(!chief)add(top,'p','Aspetta il via del capitano.');
+ }
+ if(chief)for(const item of v.list)option(...item);
+}
 function showCommands(p){
+ const role=p.menu?.roles?.[seat]??seat;
  if(driving&&!p.drive)message(['BLU','ROSA','VERDE','GIALLO'][seat]+' · '+el('nick').value);
  driving=!!p.drive;
- if(p.drive)message(['PILOTA · sterza ← →','MIRA con lo stick · Spara ai rossi','MECCANICO · PIN di 3 cifre','CARICO · resta nella zona verde'][seat]);
- engine=seat===2&&driving&&p.phase==='play'?p.engine:null;
+ if(p.drive)message(['PILOTA · sterza ← →','MIRA con lo stick · Spara ai rossi','MECCANICO · PIN di 3 cifre','CARICO · resta nella zona verde'][role]);
+ engine=role===2&&driving&&p.phase==='play'?p.engine:null;
  el('puzzle').hidden=!engine;
  el('pad').style.display=engine?'none':'';
  if(engine){deadline=performance.now()+engine.left*1000;displayCode()}
- el('tilt').hidden=seat!==3||!driving||p.phase!=='play';
+ el('tilt').hidden=role!==3||!driving||p.phase!=='play';
  if(el('tilt').hidden&&tilting){tilting=false;releaseStick();el('tilt').textContent='Attiva inclinazione'}
  phase=p.phase;cart=p.mode==='cart';
  el('jump').textContent=p.drive?['VIA','SPARA','VIA','FISSA'][seat]:p.mode==='cart'?'SPARA':'SALTA';
@@ -328,6 +395,7 @@ function showCommands(p){
  el('remote').hidden=seat<0||p.captain!==seat||!label;
  el('go').textContent=label||'';
  el('toLobby').hidden=phase!=='end';
+ phoneMenu(p,role);
 }
 function command(cmd){
  if(!active||el('remote').hidden)return;
@@ -339,7 +407,7 @@ el('other').onclick=()=>command('other');
 el('toLobby').onclick=()=>command('lobby');
 let seen=0,ackAt=0,ack=-1,joinedAt=0,lastRetry=0;
 function disconnected(){
- seat=-1;stop();el('remote').hidden=true;el('retry').hidden=false;
+ panelKey='';el('captain').hidden=el('panel').hidden=true;seat=-1;stop();el('remote').hidden=true;el('retry').hidden=false;
  message('Connessione interrotta · rientro in corso…');
 }
 function retry(){
